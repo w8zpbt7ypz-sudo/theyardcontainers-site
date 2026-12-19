@@ -857,9 +857,8 @@ TWILIO_SMS_URL = os.environ.get("TWILIO_SMS_URL") or (
     else "https://theyardcontainers.onrender.com/twilio/sms")
 XML_DECL = '<?xml version="1.0" encoding="UTF-8"?>'
 
-SMS_WELCOME = ("Hi! Thanks for texting The Yard Containers in Comstock, MI. We sell 20' and 40' shipping containers "
-               "with delivery within 100 miles of Comstock (storage rentals coming soon). Ask us about pricing, delivery, or availability — "
-               "or let us know what size and ZIP code you need!")
+SMS_WELCOME = ("Thank you for contacting The Yard Containers. What size, what kind of container do you want, and when do you want it? "
+               "We sell 20' and 40' shipping containers with delivery within 100 miles of Comstock, MI (storage rentals coming soon).")
 SMS_GREETING_RE = re.compile(
     r"^[\W_]*(?:hi|hello|hey|hey\s+there|hi\s+there|hello\s+there|good\s+morning|good\s+afternoon|good\s+evening|yo|hola)"
     r"(?:\s+(?:there|everyone|all|team|folks))?[\W_]*$", re.I)
