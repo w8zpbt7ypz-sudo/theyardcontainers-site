@@ -853,7 +853,7 @@ CSS = open(os.path.join(ROOT, "static", "style.css")).read()
 RENT_NAV = '<a href="/#rent">Rent</a><a href="/#jobsite">Job-site</a>'
 def page(title, body, sub=""):
     return f"""<!DOCTYPE html><html lang=en><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>{title}</title><style>{CSS}</style></head>
-<body><header><div class="wrap nav"><a href="/" class="logo">THE YARD <span>CONTAINERS</span></a><nav><a href="/#buy">Buy</a>{RENT_NAV if RENTALS_ON else ''}{sub}</nav></div></header>
+<body><div class="phone-bar">Call or text <a href="tel:+18557689273" aria-label="Call or text 855-768-YARD (855-768-9273)">855-768-YARD</a></div><header><div class="wrap nav"><a href="/" class="logo">THE YARD <span>CONTAINERS</span></a><nav><a href="/#buy">Buy</a>{RENT_NAV if RENTALS_ON else ''}{sub}</nav></div></header>
 {('<div class="demo-bar">DEMO PAYMENT MODE — no Stripe key set; payments are simulated, nothing is charged.</div>' if DEMO else '')}
 <main class="wrap" style="padding:48px 24px">{body}</main><footer><div class="wrap">© 2026 The Yard Containers, a sole proprietorship of Santiago Moncada · Comstock Township, MI · <a href="tel:+18557689273">(855) 768-YARD (855-768-9273)</a> · <a href="/privacy">Privacy Policy</a> · <a href="/terms">Terms &amp; Conditions</a></div></footer></body></html>"""
 

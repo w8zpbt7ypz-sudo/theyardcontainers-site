@@ -45,8 +45,13 @@ table.t{width:100%;border-collapse:collapse;margin-top:16px;font-size:14px}table
 #chat.open{display:flex}#chat .hd{padding:12px 16px;border-bottom:1px solid var(--line);font-weight:600}#log{flex:1;overflow:auto;padding:16px;font-size:14px}
 .m{margin:8px 0;padding:10px 12px;max-width:85%}.m.b{background:#f2efe8}.m.u{background:var(--ink);color:var(--bg);margin-left:auto}
 #chat form{display:flex;border-top:1px solid var(--line)}#chat input{border:0;flex:1;padding:12px}#chat button{border:0;background:var(--acc);color:#fff;padding:0 16px}
+
+.phone-bar{background:var(--ink);color:var(--bg);text-align:center;font-size:14px;padding:7px 16px;letter-spacing:.02em}
+.phone-bar a{color:#fff;font-weight:700;letter-spacing:.06em;text-decoration:underline;text-underline-offset:3px;padding:2px 4px}
+.phone-bar a:hover,.phone-bar a:focus{color:var(--acc)}
+@media(max-width:760px){.phone-bar{display:block;font-size:15px;padding:9px 12px}.phone-bar a{padding:4px 6px}}
 @media(max-width:760px){.form{grid-template-columns:1fr}}
-</style></head><body>{{DEMO_BAR}}
+</style></head><body><div class="phone-bar">Call or text <a href="tel:+18557689273" aria-label="Call or text 855-768-YARD (855-768-9273)">855-768-YARD</a></div>{{DEMO_BAR}}
 <header><div class="wrap nav"><a href="#" class="logo">THE YARD <span>CONTAINERS</span><span class="mock">Prototype</span></a>
 <nav><a href="#buy">Buy</a><!--IF:rentals--><a href="#rent">Rent</a><a href="#jobsite">Job-site</a><!--/IF:rentals--><a href="#faq">FAQ</a><a class="cta" href="#quote" style="color:var(--acc)">Get a quote</a></nav></div></header>
 
