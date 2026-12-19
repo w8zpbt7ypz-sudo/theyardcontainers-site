@@ -115,7 +115,7 @@ FAQ = {
  "wind": "Wind & watertight means no holes, working doors and seals; it may show dents and surface rust.",
  "access": "Delivery needs about 70–80 ft of straight, level access for a 20' and 120–130 ft for a 40', plus overhead clearance.",
  "permit": "Permit rules vary by township/city — please check with your local zoning office.",
- "area": "We deliver within 30 miles of Comstock, MI. Farther deliveries are quoted separately by our team.",
+ "area": "We deliver within 100 miles of Comstock, MI. Farther deliveries are quoted separately by our team.",
  "surface": "Firm, level ground; gravel or blocks under the corners work well.",
 }
 
@@ -857,6 +857,17 @@ TWILIO_SMS_URL = os.environ.get("TWILIO_SMS_URL") or (
     else "https://theyardcontainers.onrender.com/twilio/sms")
 XML_DECL = '<?xml version="1.0" encoding="UTF-8"?>'
 
+SMS_WELCOME = ("Hi! Thanks for texting The Yard Containers in Comstock, MI. We sell 20' and 40' shipping containers "
+               "with delivery within 100 miles of Comstock (storage rentals coming soon). Ask us about pricing, delivery, or availability — "
+               "or let us know what size and ZIP code you need!")
+SMS_GREETING_RE = re.compile(
+    r"^[\W_]*(?:hi|hello|hey|hey\s+there|hi\s+there|hello\s+there|good\s+morning|good\s+afternoon|good\s+evening|yo|hola)"
+    r"(?:\s+(?:there|everyone|all|team|folks))?[\W_]*$", re.I)
+
+def is_sms_greeting(body):
+    """True only for a pure greeting (no question or request attached)."""
+    return bool(body) and bool(SMS_GREETING_RE.match(body))
+
 def e164(p):
     """Normalize a phone number to E.164 (+1XXXXXXXXXX for US/Canada)."""
     d = re.sub(r"\D", "", p or "")
@@ -943,7 +954,10 @@ def handle_inbound_sms(f):
         sms_email_owner(f"Yard SMS {last4} - LIVE from {frm}", f"Customer: {frm}\nTo: {to}\nMessage: {shown}\n\nAI is paused for this customer. Reply from your cell to answer them.")
         return twiml()
     try:
-        reply = sms_plain(chat(row["session_id"], body or ("(sent an attachment)" if media else "")))
+        if is_sms_greeting(body) and not media:
+            reply = SMS_WELCOME
+        else:
+            reply = sms_plain(chat(row["session_id"], body or ("(sent an attachment)" if media else "")))
     except Exception as e:
         logging.exception("SMS relay: chat failed: %s", e)
         reply = "Sorry, I couldn't process that. Please call (855) 768-YARD (855-768-9273) or email info@theyardcontainers.com."
