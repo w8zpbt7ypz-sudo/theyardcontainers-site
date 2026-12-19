@@ -140,4 +140,34 @@ class SmsRelay(unittest.TestCase):
         post(A, "see photo", NumMedia="1", MediaUrl0="https://api.twilio.com/media/ME123")
         self.assertIn("https://api.twilio.com/media/ME123", self.copies("sms")[0][3])
 
+    def test_pure_greetings_get_welcome(self):
+        for i, greet in enumerate(["Hi", "Hello!", "Hey there", "Good morning", "good evening.", "Yo", "Hola"]):
+            frm = f"+1269556{1000 + i}"
+            self.sent.clear()
+            code, b, _ = post(frm, greet)
+            self.assertEqual(code, 200, greet)
+            msg = ET.fromstring(b).find("Message")
+            self.assertIsNotNone(msg, greet)
+            self.assertEqual(msg.text, server.SMS_WELCOME, greet)
+            self.assertNotIn("Sorry, I didn't catch that", b)
+            sms = self.copies("sms"); self.assertEqual(len(sms), 1, greet); self.assertEqual(sms[0][1], OWNER)
+            self.assertIn(greet, sms[0][3]); self.assertIn("AI: " + server.SMS_WELCOME, sms[0][3])
+            em = self.copies("email"); self.assertEqual(len(em), 1, greet); self.assertEqual(em[0][1], "owner@example.com")
+            self.assertIn(server.SMS_WELCOME, em[0][3])
+
+    def test_greeting_with_question_goes_to_chat(self):
+        with mock.patch.object(server, "chat", wraps=server.chat) as ch:
+            _, b, _ = post(B, "Hi, how much is a 20ft container?")
+        ch.assert_called_once()
+        text = ET.fromstring(b).find("Message").text
+        self.assertNotEqual(text, server.SMS_WELCOME)
+        self.assertIn("$", text)
+
+    def test_greeting_does_not_disturb_chat_state(self):
+        post(A, "I want to buy")
+        _, b, _ = post(A, "Hi")
+        self.assertEqual(ET.fromstring(b).find("Message").text, server.SMS_WELCOME)
+        _, b2, _ = post(A, "20")
+        self.assertNotIn("Sorry, I didn't catch that", b2)
+
 if __name__ == "__main__": unittest.main(verbosity=2)
