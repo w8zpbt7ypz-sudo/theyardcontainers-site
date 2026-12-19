@@ -2,6 +2,7 @@
 """The Yard Containers — local prototype. Python stdlib + SQLite only."""
 import notify, secrets, threading, logging
 import os, json, sqlite3, base64, hmac, hashlib, time, uuid, re, html, datetime, urllib.request, urllib.parse
+from xml.sax.saxutils import escape as xml_escape
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -138,6 +139,8 @@ def init_db():
     CREATE TABLE IF NOT EXISTS containers(id TEXT PRIMARY KEY, size TEXT, status TEXT, order_id TEXT);
     CREATE TABLE IF NOT EXISTS chats(sid TEXT PRIMARY KEY, state TEXT);
     CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT);
+    CREATE TABLE IF NOT EXISTS sms_threads(customer_phone TEXT PRIMARY KEY, session_id TEXT NOT NULL,
+      human_takeover INTEGER NOT NULL DEFAULT 0, last_activity TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS delivery_lines(
       id TEXT PRIMARY KEY, order_id TEXT NOT NULL, line_no INTEGER NOT NULL,
       product TEXT, size TEXT, mode TEXT, condition TEXT, container_id TEXT,
@@ -848,12 +851,150 @@ def chat(sid, msg):
     c.execute("insert or replace into chats values(?,?)", (sid, json.dumps(st))); c.commit(); c.close()
     return llm_rephrase(reply, m)
 
+# ---------------- Inbound SMS relay (AI replies + owner live takeover) ----------------
+TWILIO_SMS_URL = os.environ.get("TWILIO_SMS_URL") or (
+    TWILIO_VOICE_URL[:-len("/twilio/voice")] + "/twilio/sms" if TWILIO_VOICE_URL.endswith("/twilio/voice")
+    else "https://theyardcontainers.onrender.com/twilio/sms")
+XML_DECL = '<?xml version="1.0" encoding="UTF-8"?>'
+
+def e164(p):
+    """Normalize a phone number to E.164 (+1XXXXXXXXXX for US/Canada)."""
+    d = re.sub(r"\D", "", p or "")
+    if len(d) == 10: return "+1" + d
+    if len(d) == 11 and d.startswith("1"): return "+" + d
+    return ("+" + d) if d else ""
+
+def owner_sms_phone(): return e164(os.environ.get("ALERT_PHONE", "").strip() or "+19294200093")
+
+def sms_plain(t):
+    """Strip markdown that looks clunky in a text message."""
+    t = t or ""
+    t = re.sub(r"\[([^\]]+)\]\((https?://[^)\s]+)\)", r"\1: \2", t)
+    t = re.sub(r"(\*\*|__)(.+?)\1", r"\2", t)
+    t = re.sub(r"(?<!\w)[*_](\S(?:.*?\S)?)[*_](?!\w)", r"\1", t)
+    t = t.replace(chr(96), "")
+    t = re.sub(r"^\s{0,3}#{1,6}\s+", "", t, flags=re.M)
+    return t.strip()
+
+def twiml(body=None, to=None):
+    if body is None: return XML_DECL + "<Response/>"
+    attr = f' to="{xml_escape(to)}"' if to else ""
+    return XML_DECL + f"<Response><Message{attr}>{xml_escape(body)}</Message></Response>"
+
+def sms_copy_owner(text):
+    """Copy to the owner's cell via the existing Twilio helper. Never raises."""
+    try:
+        c = db()
+        try: st = notify.send(c, "sms", owner_sms_phone(), "", text, "sms_relay_owner"); c.commit()
+        finally: c.close()
+        if st != "sent": logging.warning("SMS relay: owner copy not sent (%s)", st)
+    except Exception as e:
+        logging.warning("SMS relay: owner copy failed: %s", e)
+
+def sms_email_owner(subject, text):
+    """Email copy to ALERT_EMAIL via the existing email helper. Never raises."""
+    try:
+        c = db()
+        try: st = notify.send(c, "email", notify.ALERT_EMAIL, subject, text, "alert_sms_relay"); c.commit()
+        finally: c.close()
+        if st != "sent": logging.warning("SMS relay: owner email not sent (%s)", st)
+    except Exception as e:
+        logging.warning("SMS relay: owner email failed: %s", e)
+
+def sms_send_customer(to, text):
+    """Send the owner's reply to the customer from 855-768-YARD. Returns outbox status; never raises."""
+    try:
+        c = db()
+        try: st = notify.send(c, "sms", to, "", text, "sms_relay_human"); c.commit()
+        finally: c.close()
+        return st
+    except Exception as e:
+        logging.warning("SMS relay: send to customer failed: %s", e); return "failed"
+
+def sms_media_note(f):
+    try: n = int(f.get("NumMedia", "0") or 0)
+    except ValueError: n = 0
+    urls = [f.get(f"MediaUrl{i}", "") for i in range(n)]
+    urls = [u for u in urls if u]
+    return ("\nAttachments: " + " ".join(urls)) if urls else ""
+
+def handle_inbound_sms(f):
+    """Returns TwiML for an inbound text to 855-768-YARD."""
+    frm = e164(f.get("From", "")); to = f.get("To", ""); body = (f.get("Body", "") or "").strip()
+    media = sms_media_note(f)
+    owner = owner_sms_phone(); now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+    c = db()
+    try:
+        if frm and frm == owner:
+            return owner_sms_command(c, body, now)
+        if not frm: return twiml()
+        c.execute("""insert into sms_threads(customer_phone, session_id, human_takeover, last_activity) values(?,?,0,?)
+                     on conflict(customer_phone) do update set last_activity=excluded.last_activity""",
+                  (frm, f"sms:{frm}", now))
+        c.commit()
+        row = c.execute("select session_id, human_takeover from sms_threads where customer_phone=?", (frm,)).fetchone()
+    finally:
+        c.close()
+    last4 = frm[-4:]
+    shown = body + media
+    if row["human_takeover"]:
+        note = f"[Yard SMS {last4} - LIVE] {frm}: {shown}"
+        sms_copy_owner(note)
+        sms_email_owner(f"Yard SMS {last4} - LIVE from {frm}", f"Customer: {frm}\nTo: {to}\nMessage: {shown}\n\nAI is paused for this customer. Reply from your cell to answer them.")
+        return twiml()
+    try:
+        reply = sms_plain(chat(row["session_id"], body or ("(sent an attachment)" if media else "")))
+    except Exception as e:
+        logging.exception("SMS relay: chat failed: %s", e)
+        reply = "Sorry, I couldn't process that. Please call (855) 768-YARD (855-768-9273) or email info@theyardcontainers.com."
+    if not reply: reply = "Thanks for texting The Yard Containers. How can we help?"
+    sms_copy_owner(f"[Yard SMS {last4}] {frm}: {shown}\n\nAI: {reply}\n(Reply to take over; start with {last4} if multiple)")
+    sms_email_owner(f"Yard SMS {last4} from {frm}", f"Customer: {frm}\nTo: {to}\nMessage: {shown}\n\nAI reply: {reply}\n\nTo take over, reply to the text copy from your cell.")
+    return twiml(reply)
+
+def owner_sms_command(c, body, now):
+    target = None; text = body
+    m = re.match(r"^\s*(\+?1?[\s.\-]*\(?\d{3}\)?[\s.\-]*\d{3}[\s.\-]*\d{4})\s+(.*)$", body, re.S)
+    if m:
+        full = e164(m.group(1)); text = m.group(2).strip()
+        r = c.execute("select customer_phone from sms_threads where customer_phone=?", (full,)).fetchone()
+        if not r: return twiml(f"No Yard Containers SMS thread for {full}.")
+        target = r["customer_phone"]
+    else:
+        m = re.match(r"^\s*(\d{4})\s+(.*)$", body, re.S)
+        if m:
+            text = m.group(2).strip()
+            r = c.execute("select customer_phone from sms_threads where customer_phone like ? order by last_activity desc limit 1",
+                          ("%" + m.group(1),)).fetchone()
+            if not r: return twiml(f"No Yard Containers SMS thread ending in {m.group(1)}.")
+            target = r["customer_phone"]
+    if not target:
+        r = c.execute("select customer_phone from sms_threads order by last_activity desc limit 1").fetchone()
+        if not r: return twiml("No active Yard Containers SMS thread yet.")
+        target = r["customer_phone"]
+    prev = c.execute("select human_takeover from sms_threads where customer_phone=?", (target,)).fetchone()["human_takeover"]
+    cmd = re.sub(r"\s+", " ", text).strip().upper().rstrip(".!")
+    if cmd in ("AI ON", "RESUME"):
+        c.execute("update sms_threads set human_takeover=0, last_activity=? where customer_phone=?", (now, target)); c.commit()
+        return twiml(f"AI resumed for {target}.")
+    if cmd in ("AI OFF", "PAUSE"):
+        c.execute("update sms_threads set human_takeover=1, last_activity=? where customer_phone=?", (now, target)); c.commit()
+        return twiml(f"AI paused for {target}. Reply here to text them directly.")
+    if not text: return twiml()
+    c.execute("update sms_threads set human_takeover=1, last_activity=? where customer_phone=?", (now, target)); c.commit()
+    st = sms_send_customer(target, text)
+    if st != "sent":
+        return twiml(f"NOT sent to {target} ({st}). AI is paused for them; try again or call them.")
+    if not prev:
+        return twiml(f'Sent to {target} (AI paused — text "AI ON" to resume).')
+    return twiml()
+
 # ---------------- HTML ----------------
 CSS = open(os.path.join(ROOT, "static", "style.css")).read()
 RENT_NAV = '<a href="/#rent">Rent</a><a href="/#jobsite">Job-site</a>'
 def page(title, body, sub=""):
     return f"""<!DOCTYPE html><html lang=en><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>{title}</title><style>{CSS}</style></head>
-<body><header><div class="wrap nav"><a href="/" class="logo">THE YARD <span>CONTAINERS</span></a><nav><a href="/#buy">Buy</a>{RENT_NAV if RENTALS_ON else ''}{sub}</nav></div></header>
+<body><div class="phone-bar">Call or text <a href="tel:+18557689273" aria-label="Call or text 855-768-YARD (855-768-9273)">855-768-YARD</a></div><header><div class="wrap nav"><a href="/" class="logo">THE YARD <span>CONTAINERS</span></a><nav><a href="/#buy">Buy</a>{RENT_NAV if RENTALS_ON else ''}{sub}</nav></div></header>
 {('<div class="demo-bar">DEMO PAYMENT MODE — no Stripe key set; payments are simulated, nothing is charged.</div>' if DEMO else '')}
 <main class="wrap" style="padding:48px 24px">{body}</main><footer><div class="wrap">© 2026 The Yard Containers, a sole proprietorship of Santiago Moncada · Comstock Township, MI · <a href="tel:+18557689273">(855) 768-YARD (855-768-9273)</a> · <a href="/privacy">Privacy Policy</a> · <a href="/terms">Terms &amp; Conditions</a></div></footer></body></html>"""
 
@@ -1207,6 +1348,15 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, f'<?xml version="1.0" encoding="UTF-8"?><Response><Dial><Sip>sip:{cid}@sip.retellai.com</Sip></Dial></Response>', xml)
             except Exception as e:
                 logging.error("Retell register-phone-call failed: %s", e); return self.send(200, TWIML_SORRY, xml)
+        if p.split("?")[0] == "/twilio/sms":
+            xml = "application/xml; charset=utf-8"
+            f = {k: v[0] for k, v in urllib.parse.parse_qs(raw.decode(errors="replace"), keep_blank_values=True).items()}
+            if not twilio_sig_ok(TWILIO_SMS_URL, f, self.headers.get("X-Twilio-Signature", "")):
+                logging.warning("rejected Twilio SMS webhook (bad signature)"); return self.send(403, "bad signature", "text/plain")
+            try:
+                return self.send(200, handle_inbound_sms(f), xml)
+            except Exception as e:
+                logging.exception("inbound SMS handling failed: %s", e); return self.send(200, twiml(), xml)
         if p.split("?")[0] == "/api/delivery":
             try: d = json.loads(raw or b"{}")
             except ValueError: d = {}
